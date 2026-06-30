@@ -507,6 +507,86 @@ _IEEE_STOP = re.compile(
     r"references|glossary|design and implementation", re.I)
 _IEEE_LEAF = {"H1", "H2", "H3", "H4", "H5", "H6", "P", "LBody", "Lbl", "TD"}
 
+# --- Thin-doc enrichment (flat-bullet IEEE SRS only, e.g. Event Management / trading) ---------
+# Some student-template SRS state their real functionality not in one "Functional Requirements"
+# bullet list but spread across "Product Functionality", "Functional Requirements" and the
+# "User Interfaces" subsections. For the FLAT-LIST shape only (single anchor, no per-feature
+# REQ markers) we additionally harvest those sections' bullets. A sticky section-context tracker
+# keeps us inside functional sections and out of the non-functional / infrastructure ones.
+_IEEE_FUNC_SECTION = re.compile(
+    r"product functionality|product features|functional requirement|user interface", re.I)
+_IEEE_NONFUNC_SECTION = re.compile(
+    r"non[\s\-]*functional|hardware interface|software interface|communication|performance|"
+    r"safety|security|quality|operating environment|assumption|dependenc|constraint|"
+    r"reference|document|scope|overview|glossary|appendix|traceability|revision|definition|"
+    r"user classes", re.I)
+_IEEE_SECTION_HDR = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+(.{2,80}?)\s*:?\s*$")
+_IEEE_BARE_NUM = re.compile(r"^\d+(?:\.\d+)*\.?$")
+_IEEE_BULLET_PREFIX = re.compile(r"^\s*[●•▪◦‣·*\-o]\s+")
+
+
+def _looks_like_bullet(tag: str, text: str) -> bool:
+    """A functional bullet is a list-body item, or a paragraph that opens with a bullet glyph."""
+    return tag == "LBody" or (tag == "P" and bool(_IEEE_BULLET_PREFIX.match(text)))
+
+
+def _collect_functional_bullets(root) -> list[str]:
+    """Harvest bullet items that sit under functional sections (Product Functionality /
+    Functional Requirements / User Interfaces), skipping non-functional and infrastructure
+    sections. Used only to enrich the thin flat-list IEEE shape."""
+    stream: list[tuple[str, str]] = []
+    _ieee_stream(root, stream)
+    functional = False
+    out: list[str] = []
+    prev: tuple[str, str] = ("", "")
+    for tag, raw in stream:
+        t = _clean(raw)
+        if not t:
+            prev = (tag, t)
+            continue
+        # Section header: either a numbered line, or an "Lbl number" + "LBody title" pair
+        # (the flat export splits "3.2 Requirement Traceability Matrix" across two leaves).
+        title = None
+        if prev[0] == "Lbl" and _IEEE_BARE_NUM.match(prev[1]) and tag in ("LBody", "P"):
+            title = t
+        else:
+            m = _IEEE_SECTION_HDR.match(t)
+            if m and (tag in _TAGGED_PDF_HEADINGS or len(t) <= 80):
+                title = m.group(2)
+        if title is not None:
+            if _IEEE_NONFUNC_SECTION.search(title):
+                functional = False
+            elif _IEEE_FUNC_SECTION.search(title):
+                functional = True
+            # else: neither — keep the current (sticky) state for sub-sections.
+            prev = (tag, t)
+            continue
+        if functional and _looks_like_bullet(tag, t):
+            b = _IEEE_BULLET_PREFIX.sub("", t).strip()
+            if len(b) >= 12 and not _IEEE_BULLET_LBL.match(b):
+                out.append(b)
+        prev = (tag, t)
+    return out
+
+
+def _enrich_flat_ieee(root, base: str, primary_texts: list[str]) -> list[dict]:
+    """Combine the anchor section's FRs with functional bullets harvested from the rest of the
+    document, de-duplicate, and emit one feature per requirement (the small-proof granularity
+    that verifies well, matching ``_split_lone_feature``)."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for txt in list(primary_texts) + _collect_functional_bullets(root):
+        key = re.sub(r"\W+", " ", txt.lower()).strip()
+        if key and key not in seen:
+            seen.add(key)
+            ordered.append(txt)
+    feats: list[dict] = []
+    for i, txt in enumerate(ordered, 1):
+        fid = f"{base}.REQ-{i}"
+        feats.append({"id": fid, "name": fid, "description": "",
+                      "functional_requirements": [{"id": fid, "text": txt}]})
+    return feats
+
 
 def _ieee_stream(elem, out: list) -> None:
     """Flatten the doc to an ordered (tag, text) stream of text-bearing LEAF blocks.
@@ -603,6 +683,15 @@ def build_tagged_pdf_ieee_features(root) -> list[dict]:
         if frs:
             features.append({"id": num, "name": title,
                              "description": stream[anchor][1], "functional_requirements": frs})
+
+    # Thin shape: a single feature means this doc spreads its functionality across several
+    # sections (Product Functionality / User Interfaces / …), so enrich the anchor FRs with
+    # bullets harvested from those sections, split one-per-feature. Multi-feature docs (Shoten,
+    # G16) are returned untouched, so their existing extraction/results are unaffected.
+    if len(features) == 1:
+        base = features[0]["id"]
+        return _enrich_flat_ieee(root, base,
+                                 [fr["text"] for fr in features[0]["functional_requirements"]])
     return features
 
 

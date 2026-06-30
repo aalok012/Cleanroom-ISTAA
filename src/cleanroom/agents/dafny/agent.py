@@ -27,6 +27,18 @@ from src.cleanroom.agents.dafny.schema.dafny import FeatureDafny, GeneratedDafny
 from src.cleanroom.utils.dafny_verify import verify_dafny
 from src.cleanroom.utils.llm_client import DAFNY_MODEL, get_llm
 
+
+def _mod_name(feature_id: str) -> str:
+    """Turn an SRS feature id into a valid Dafny module name / safe file stem.
+
+    Some specs (e.g. gemini's foodsaver extraction) emit ids like ``3.1.10b/11``;
+    a bare ``.replace(".", "_")`` leaves the slash, producing an uncreated subdir
+    (``F3_1_10b/11.dfy``) and an invalid Dafny module name. Sanitize every
+    non-identifier character to ``_``.
+    """
+    return "F" + re.sub(r"[^0-9A-Za-z]", "_", feature_id)
+
+
 # Dafny constructs models routinely get wrong; priming these turned an infinite syntax loop
 # into actual progress in the feasibility spikes.
 DAFNY_REF = """=== DAFNY SYNTAX REFERENCE (use these EXACT forms; wrong forms cause "gets expected"/"closeparen expected") ===
@@ -224,7 +236,7 @@ class DafnyAgent:
                if self.prompt_strategy in ("cot", "mot") else "Output ONLY the Dafny source."))
 
     def generate_feature(self, ir: dict, feature_id: str) -> FeatureDafny:
-        mod = "F" + feature_id.replace(".", "_")
+        mod = _mod_name(feature_id)
         target = self.dafny_dir / f"{mod}.dfy"
         messages = [SystemMessage(self._system), HumanMessage(self._feature_prompt(ir, feature_id, mod))]
 
@@ -257,7 +269,7 @@ class DafnyAgent:
         cache = self._load_cache()
         features: list[FeatureDafny] = []
         for fid in feature_ids:
-            mod = "F" + fid.replace(".", "_")
+            mod = _mod_name(fid)
             sig = self._feature_sig(ir, fid, mod)
             ent = cache.get(fid)
             if ent and ent.get("sig") == sig:

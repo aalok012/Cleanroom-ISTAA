@@ -24,6 +24,7 @@ destroy the spec/code separation that is the whole point of the pipeline.
 
 import json
 import sys
+import time
 from pathlib import Path
 
 from src.cleanroom.agents.planning.agent import PlanningAgent
@@ -33,6 +34,30 @@ from src.cleanroom.targets import get_target
 from src.cleanroom.utils.ir import normalize_ir_features
 from src.cleanroom.utils.llm_client import get_llm
 from src.cleanroom.utils.prompt_renderer import PromptRenderer, cot_template
+
+
+_FEATURE_TESTS_OUTPUT_CONTRACT = """
+Return exactly one structured object matching this shape:
+{
+  "feature_id": "string",
+  "cases": [
+    {
+      "requirement_id": "string",
+      "description": "string",
+      "inputs": "string",
+      "expected": "string",
+      "inputs_json": "{}",
+      "expected_json": "{}",
+      "oracle": "eq",
+      "setup_json": ""
+    }
+  ],
+  "test_source": "full runnable test module source as one string"
+}
+
+Do not return prose, markdown, or explanations after the object. `oracle` must be exactly
+"eq" or "raises". `inputs_json`, `expected_json`, and `setup_json` must be JSON strings.
+"""
 
 
 class TestAgent:
@@ -75,10 +100,30 @@ class TestAgent:
                 },
             )
 
-            # One structured call per feature. Schema via with_structured_output —
-            # no JSON schema in the prompt. The model returns both the structured
-            # `cases` (the certification oracle) and a runnable `test_source` module.
-            result = self.llm.with_structured_output(FeatureTests).invoke(prompt)
+            prompt = f"{prompt}\n\n{_FEATURE_TESTS_OUTPUT_CONTRACT}"
+
+            # One structured call per feature. Schema via with_structured_output, reinforced in the
+            # prompt for weaker models that sometimes answer in prose instead of tool args. The model
+            # returns both the structured `cases` oracle and a runnable `test_source` module.
+            result = None
+            last_error: Exception | None = None
+            for attempt in range(1, 4):
+                try:
+                    result = self.llm.with_structured_output(FeatureTests).invoke(prompt)
+                except Exception as exc:
+                    last_error = exc
+                if result is not None and getattr(result, "cases", None) is not None:
+                    break
+                if attempt < 3:
+                    time.sleep(float(attempt))
+            else:
+                if last_error is not None:
+                    raise RuntimeError(
+                        f"test generation failed for feature {unit['feature_id']}"
+                    ) from last_error
+                raise RuntimeError(
+                    f"test generation returned no structured FeatureTests for feature {unit['feature_id']}"
+                )
 
             # The spec owns feature_id; don't trust the LLM to echo it correctly.
             features.append(

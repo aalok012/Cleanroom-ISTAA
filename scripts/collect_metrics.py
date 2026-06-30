@@ -53,6 +53,7 @@ COLUMNS = [
     "tokens_in", "tokens_out", "tokens_total", "llm_calls", "cost_usd",
     "code_files", "code_loc", "test_features", "test_cases",
     "dafny_n_features", "dafny_n_verified", "dafny_verification_rate", "dafny_axioms",
+    "verification_seconds", "certification_seconds",
     "cert_n", "pass@1", "case_pass_rate", "n_tested_frs", "n_proved_features",
     "prove", "certify", "samples", "max_cert_loops", "temperature",
     # headline research summary (from <stem>_full_ir.json metrics.summary; falls back to the
@@ -136,6 +137,10 @@ def _row(rec: dict, path_hint: dict) -> dict:
     cert = rec.get("certification") or {}
     pass_at = cert.get("aggregate_pass_at") or {}
 
+    # Per-stage wall time: the "dafny" stage is the verification stage; "certify" is certification.
+    stage_secs = {s.get("name"): s.get("seconds", "")
+                  for s in (rec.get("stages") or []) if isinstance(s, dict)}
+
     return {
         "run_id": rec.get("run_id", ""),
         "timestamp": rec.get("timestamp_utc", ""),
@@ -159,6 +164,8 @@ def _row(rec: dict, path_hint: dict) -> dict:
         "dafny_n_verified": dafny.get("n_verified", ""),
         "dafny_verification_rate": dafny.get("verification_rate", ""),
         "dafny_axioms": dafny.get("n_proved_with_axioms", ""),
+        "verification_seconds": stage_secs.get("dafny", ""),
+        "certification_seconds": stage_secs.get("certify", stage_secs.get("certification", "")),
         "cert_n": cert.get("n", ""),
         "pass@1": pass_at.get("pass@1", ""),
         "case_pass_rate": cert.get("aggregate_case_pass_rate", ""),

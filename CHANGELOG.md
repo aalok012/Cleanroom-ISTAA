@@ -26,6 +26,13 @@ Keep each step small and concrete so anyone can follow the change after the fact
 
 ---
 
+## 2026-06-29 — SRS reader: enrich thin flat-list IEEE SRS (Event Management / Trading)
+
+### Fixed
+- **`build_tagged_pdf_ieee_features` now harvests functional bullets from *all* functional sections, not just the single anchor section, when a Tagged-PDF IEEE SRS collapses to ONE feature.** Why: the two newest SRS — Event Management and Trading Software — are thin student-template docs that state their real functionality across several sections (`Product Functionality`, `Functional Requirements`, `User Interfaces`), but the reader only extracted the one section literally anchored as "Functional Requirements"/"System Features". Result: Event=5 FRs and Trading=6 FRs, dropping the register/post-event/CRUD/admin operations (Event §2.2) and the login/signup/forgot-password/buy-sell-order use cases (Trading §4.1 + traceability matrix). Running the matrix on those would exercise a thin slice of each spec. How: new helpers `_collect_functional_bullets()` (a sticky section-context tracker that flattens the doc to a leaf stream, keeps a `functional` flag on by section title via `_IEEE_FUNC_SECTION` / off via `_IEEE_NONFUNC_SECTION`, handles the split `Lbl`number + `LBody`title header quirk, and collects `LBody`/bulleted-`P` items ≥12 chars) and `_enrich_flat_ieee()` (merge anchor FRs + harvested bullets, de-dupe by normalized text, emit one feature per requirement — the small-proof granularity matching `_split_lone_feature`). Gated to fire **only when the IEEE branch yields exactly one feature**, so multi-feature docs (Shoten 17 feat/54 FRs, G16) are untouched. Result: **Event 5→12 FRs/feat, Trading 6→12 FRs/feat; all other SRS identical** (cctns 7, gamma 6, video 7, Human 2, Shoten 54, dineout 26, foodsaver 37, kinmail 13). Note: this broadens Trading beyond the earlier "6/6 verified" stance (which counted only the §3.1 Features list) to include the UI-behavior use cases.
+
+---
+
 ## 2026-06-28 — Pipeline: opt-in stage-level checkpoint / `--resume`
 
 ### Added
